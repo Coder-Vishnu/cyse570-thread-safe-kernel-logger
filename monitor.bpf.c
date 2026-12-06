@@ -6,10 +6,11 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
-// Lockless 2 MB ring buffer for sending file-access events to user space
+// CHANGED CODE: increase lockless ring buffer from 2 MB to 16 MB
+// purpose: prevents kernel drops under 10k-20k bursts after expanding struct event with dest_filename
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 2 * 1024 * 1024);
+    __uint(max_entries, 16 * 1024 * 1024);
 } events SEC(".maps");
 
 // Set of PIDs to ignore so the collector and logger do not log themselves
