@@ -27,6 +27,20 @@ static void sig_handler(int sig) {
     exiting = 1;
 }
 
+// CHANGED CODE: convert numeric syscall ID into the operation label expected by logger.c
+static const char *op_to_str(unsigned int op) {
+    switch (op) {
+        case EVENT_OPENAT:
+            return "OPENAT";
+        case EVENT_UNLINKAT:
+            return "UNLINKAT";
+        case EVENT_RENAMEAT2:
+            return "RENAMEAT2";
+        default:
+            return NULL;
+    }
+}
+
 // Replaces spaces, newlines, or pipe characters so the daemon parser accepts the path
 static void sanitize_path(const char *src, char *dst, size_t dst_sz) {
     size_t i = 0;
@@ -44,10 +58,35 @@ static void sanitize_path(const char *src, char *dst, size_t dst_sz) {
     dst[i] = '\0';
 }
 
-// Sends a single captured file-access event to the logging daemon over a Unix socket
-static int forward_to_daemon(unsigned int pid, unsigned int uid, const char *raw_path) {
-    char safe_path[MAX_FILENAME_LEN];
-    sanitize_path(raw_path, safe_path, sizeof(safe_path));
+// CHANGED CODE: check both source and destination paths when filtering rename events
+// purpose: ensures renames moving files into or out of the monitored directory are captured
+static int matches_filter(const struct event *e) {
+    if (!path_filter)
+        return 1;
+
+    size_t len = strlen(path_filter);
+    if (strncmp(e->filename, path_filter, len) == 0)
+        return 1;
+
+    if (e->op == EVENT_RENAMEAT2 && strncmp(e->dest_filename, path_filter, len) == 0)
+        return 1;
+
+    return 0;
+}
+
+// CHANGED CODE: forward PID, UID, kernel timestamp, syscall type, and relevant paths to logger.c
+// format: PID UID TIMESTAMP_NS OPERATION SOURCE_PATH DESTINATION_PATH
+static int forward_to_daemon(const struct event *e, const char *op_name) {
+    char safe_src[MAX_FILENAME_LEN];
+    char safe_dst[MAX_FILENAME_LEN];
+
+    sanitize_path(e->filename, safe_src, sizeof(safe_src));
+
+    // only RENAMEAT2 carries a destination path; other operations use "-" placeholder
+    if (e->op == EVENT_RENAMEAT2)
+        sanitize_path(e->dest_filename, safe_dst, sizeof(safe_dst));
+    else
+        snprintf(safe_dst, sizeof(safe_dst), "-");
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
@@ -62,9 +101,11 @@ static int forward_to_daemon(unsigned int pid, unsigned int uid, const char *raw
         return -1;
     }
 
-    char msg[512];
-    int n = snprintf(msg, sizeof(msg), "%u %u %s\n", pid, uid, safe_path);
-    if (n <= 0 || write(fd, msg, (size_t)n) != n) {
+    // send updated 6-field message expected by parse_event() in logger.c
+    char msg[1024];
+    int n = snprintf(msg, sizeof(msg), "%u %u %llu %s %s %s\n",
+                     e->pid, e->uid, e->timestamp_ns, op_name, safe_src, safe_dst);
+    if (n <= 0 || (size_t)n >= sizeof(msg) || write(fd, msg, (size_t)n) != (ssize_t)n) {
         close(fd);
         return -1;
     }
@@ -76,24 +117,31 @@ static int forward_to_daemon(unsigned int pid, unsigned int uid, const char *raw
     return (r > 0 && strncmp(resp, "OK", 2) == 0) ? 0 : -1;
 }
 
-// Processes each event read from the BPF ring buffer
+// CHANGED CODE: process open, delete, and rename events from the BPF ring buffer
 static int handle_event(void *ctx, void *data, size_t data_sz) {
     (void)ctx;
     if (data_sz < sizeof(struct event))
         return 0;
 
     const struct event *e = data;
-    if (path_filter && strncmp(e->filename, path_filter, strlen(path_filter)) != 0)
+    const char *op_name = op_to_str(e->op);
+    if (!op_name || !matches_filter(e))
         return 0;
 
     userspace_seen++;
     if (!quiet_mode) {
-        printf("[%llu] PID=%u UID=%u COMM=%-15s FILE=%s\n",
-               e->timestamp_ns, e->pid, e->uid, e->comm, e->filename);
+        if (e->op == EVENT_RENAMEAT2) {
+            printf("[%llu] OP=%-9s PID=%u UID=%u COMM=%-15s SRC=%s DST=%s\n",
+                   e->timestamp_ns, op_name, e->pid, e->uid, e->comm,
+                   e->filename, e->dest_filename);
+        } else {
+            printf("[%llu] OP=%-9s PID=%u UID=%u COMM=%-15s FILE=%s\n",
+                   e->timestamp_ns, op_name, e->pid, e->uid, e->comm, e->filename);
+        }
     }
 
     if (socket_path) {
-        if (forward_to_daemon(e->pid, e->uid, e->filename) == 0)
+        if (forward_to_daemon(e, op_name) == 0)
             daemon_ok++;
         else
             daemon_fail++;
@@ -130,7 +178,7 @@ static void print_kernel_stats(int stats_fd) {
     }
 }
 
-// Loads the eBPF program, attaches the tracepoint, and polls the ring buffer
+// Loads the eBPF program, attaches the tracepoints, and polls the ring buffer
 int main(int argc, char **argv) {
     unsigned int extra_excludes[64];
     int exclude_count = 0;
@@ -165,7 +213,7 @@ int main(int argc, char **argv) {
     }
 
     if (monitor_bpf__attach(skel) != 0) {
-        fprintf(stderr, "Failed to attach BPF tracepoint\n");
+        fprintf(stderr, "Failed to attach BPF tracepoints\n");
         monitor_bpf__destroy(skel);
         return 1;
     }
@@ -179,6 +227,9 @@ int main(int argc, char **argv) {
 
     signal(SIGINT, sig_handler);
     signal(SIGTERM, sig_handler);
+
+    // CHANGED CODE: ignore SIGPIPE so collector still prints stats if daemon stops first
+    signal(SIGPIPE, SIG_IGN);
 
     printf("eBPF collector active (filter=%s, socket=%s). Press Ctrl+C to stop...\n",
            path_filter ? path_filter : "ALL",
