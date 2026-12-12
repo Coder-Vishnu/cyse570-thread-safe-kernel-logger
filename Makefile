@@ -6,7 +6,8 @@ ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
 BPF_CFLAGS := -O2 -g -target bpf -D__TARGET_ARCH_$(ARCH)
 USER_CFLAGS := -O2 -Wall -Wextra -I/usr/local/include -I/usr/include
-USER_LDFLAGS := -L/usr/local/lib64 -L/usr/local/lib -L/usr/lib64 -Wl,-rpath,/usr/local/lib64:/usr/local/lib:/usr/lib64 -lbpf -lelf -lz
+# PHASE 4: link OpenSSL (-lssl -lcrypto) for collector mTLS witness alerts
+USER_LDFLAGS := -L/usr/local/lib64 -L/usr/local/lib -L/usr/lib64 -Wl,-rpath,/usr/local/lib64:/usr/local/lib:/usr/lib64 -lbpf -lelf -lz -lssl -lcrypto
 
 # Builds all binaries
 all: collector logger stress_test
@@ -35,6 +36,26 @@ logger: logger.c
 stress_test: stress_test.c
 	$(CC) -O2 -Wall -pthread stress_test.c -o stress_test
 
+# PHASE 4: generate self-signed CA, witness server, and client mTLS certificates
+certs:
+	@mkdir -p certs
+	openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+		-keyout certs/ca.key -out certs/ca.crt \
+		-subj "/CN=CYSE570-Audit-CA" 2>/dev/null
+	openssl req -newkey rsa:2048 -nodes \
+		-keyout certs/witness.key -out certs/witness.csr \
+		-subj "/CN=localhost" 2>/dev/null
+	openssl x509 -req -in certs/witness.csr -CA certs/ca.crt -CAkey certs/ca.key \
+		-CAcreateserial -out certs/witness.crt -days 30 2>/dev/null
+	openssl req -newkey rsa:2048 -nodes \
+		-keyout certs/client.key -out certs/client.csr \
+		-subj "/CN=cyse570-client" 2>/dev/null
+	openssl x509 -req -in certs/client.csr -CA certs/ca.crt -CAkey certs/ca.key \
+		-CAcreateserial -out certs/client.crt -days 30 2>/dev/null
+	chmod 600 certs/*.key
+	rm -f certs/*.csr certs/*.srl
+	@echo "Generated mTLS certificates in certs/"
+
 # Removes all generated headers, object files, and binaries
 clean:
-	rm -f vmlinux.h monitor.bpf.o monitor.skel.h collector logger stress_test
+	rm -f vmlinux.h monitor.bpf.o monitor.skel.h collector logger stress_test witness

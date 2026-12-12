@@ -31,3 +31,8 @@ checkpoints/
 .vscode/
 .DS_Store
 *.swp
+
+# Phase 4 runtime artifacts and mTLS certificates
+certs/
+witness/
+witness
