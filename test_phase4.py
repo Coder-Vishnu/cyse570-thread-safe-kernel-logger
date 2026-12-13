@@ -106,7 +106,7 @@ try:
     merkle = test_dir / "checkpoints/merkle.dat"
     records = test_dir / "witness_records.log"
     local = merkle.read_text().splitlines()
-    remote = [line.removeprefix("CHECKPOINT ") for line in records.read_text().splitlines()
+    remote = [line[len("CHECKPOINT "):] for line in records.read_text().splitlines()
               if line.startswith("CHECKPOINT ")]
     check("Merkle roots received by TLS witness", bool(local) and local == remote)
     result = run("verify")
