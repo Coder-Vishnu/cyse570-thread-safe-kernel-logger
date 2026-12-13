@@ -532,9 +532,13 @@ static SSL *witness_open(void) {
         SSL_set_fd(ssl, fd) != 1 ||
         SSL_set1_host(ssl, "localhost") != 1 ||
         SSL_connect(ssl) != 1) {
-
-        return ssl;
+        SSL_free(ssl);
+        close(fd);
+        return NULL;
     }
+
+    return ssl;
+}
 
 // PHASE 4 ADDITION: close witness connection
 static void witness_close(SSL *ssl) {
@@ -906,10 +910,11 @@ static int flush_batch(struct log_state *state) {
 
     state->witness_behind = result == 0;
 
-    if (state->witness_behind)
+    if (state->witness_behind) {
         fprintf(stderr, "WARNING: witness unreachable, will resend later\n");
+    }
 
-        return 1;
+    return 1;
     }
 
 // CHANGED CODE: avoid rereading the entire log for each event
