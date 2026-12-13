@@ -200,28 +200,6 @@ The witness can also detect changes to previously witnessed history even if the 
 | `witness_records.log` | Checkpoints stored by the witness |
 | `certs/` | TLS certificates and keys |
 
-## Testing Results
-
-During development, we ran 15 automated tests on the logger and witness to test:
-
-- Basic event logging and batched socket connections.
-- Hash-chain and checkpoint verification.
-- TLS witness communication.
-- WAL recovery after an unexpected crash.
-- Merkle proof generation and verification.
-- Key rotation at 1,000 events.
-- Tamper detection and evidence preservation.
-- Detection of rewritten log history.
-
-Results:
-
-```text
-Passed: 15
-Failed: 0
-ALL EXECUTED TESTS PASSED
-```
-
-These tests focus on the logger and witness components.
 
 ## Cleanup Between Runs
 
