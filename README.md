@@ -1,129 +1,239 @@
 # CYSE 570 Final Project: Thread-Safe Kernel Logging
+
 **Team:** Manavi Kumar and Vishnu Venkatesan  
 **Topic:** 7. Thread-Safe Kernel Logging (Audit integrity, tamper resistance)
 
 ## Project Overview
-This project implements a thread-safe and tamper-evident audit logging system that tracks file activity in real time on Linux. A kernel-space eBPF program monitors `openat`, `unlinkat`, and `renameat2` system calls (as well as legacy x86_64 `unlink`, `rename`, and `renameat` variants normalized to `UNLINKAT` and `RENAMEAT2`) and captures the process ID, user ID, process name, kernel nanosecond timestamp, syscall type, and source/destination file paths. Events are transferred lock-free from the kernel to a single-writer user-space logging daemon through a 16 MB BPF ring buffer and Unix domain socket. The daemon caches verified state in memory, organizes records into a 10-field SHA-256 hash chain, signs periodic HMAC-SHA-256 checkpoints (every 100 events, every 1 second, or upon clean shutdown), pinpoints the first tampered entry during verification, and automatically saves a read-only (`0400`) copy of any tampered log under `logs/evidence/`.
+
+Our project implements a thread-safe and tamper-evident logging system that monitors file activity on Linux using eBPF. The system captures process IDs, user IDs, kernel timestamps, syscall types, and file paths for `openat`, `unlinkat`, and `renameat2` operations.
+
+Events are transferred through a 16 MB BPF ring buffer and a Unix domain socket to the logging daemon. The daemon uses a SHA-256 hash chain and generates HMAC-SHA-256 checkpoints every 100 events, every second, or when the daemon shuts down normally.
+
+For the final phase, we added persistent batched socket connections, write-ahead logging (WAL), crash recovery, key rotation every 1,000 events, Merkle proofs, and a TLS witness server. These additions improve logging efficiency, allow recovery after a crash, and help detect changes to previously recorded events.
 
 ## Repository Structure
-- `event.h`: Shared event structure (`timestamp_ns`, `pid`, `uid`, `op`, `comm`, `filename`, `dest_filename`) and syscall operation constants (`EVENT_OPENAT`, `EVENT_UNLINKAT`, `EVENT_RENAMEAT2`) used across kernel eBPF code and user space.
-- `monitor.bpf.c`: Kernel-space eBPF tracepoint hooks (`sys_enter_openat`, `sys_enter_unlinkat`, `sys_enter_renameat2`, plus x86_64 `unlink`/`rename`/`renameat` compatibility hooks) using a shared `submit_event()` helper, PID exclusion map, per-CPU capture/drop counters, and a lockless 16 MB `BPF_MAP_TYPE_RINGBUF`.
-- `collector.c`: User-space `libbpf` consumer that reads ring-buffer events, filters source and destination paths, sanitizes delimiters, and forwards 6-field messages (`PID UID TIMESTAMP_NS OPERATION SOURCE_PATH DESTINATION_PATH`) to `logs/logger.sock`.
-- `logger.c`: Single-writer user-space daemon performing startup verification, in-memory state caching, batched disk persistence and periodic HMAC-SHA-256 checkpoints (`100` events / `1 s` / clean shutdown), `flock()` mutual exclusion during verification, tamper localization, and automatic read-only evidence preservation in `logs/evidence/`.
-- `stress_test.c`: Multi-threaded `pthreads` benchmark program generating concurrent `openat` workloads and reporting syscall burst throughput.
-- `Makefile`: Single-command build pipeline generating `vmlinux.h`, eBPF bytecode (`monitor.bpf.o`), the `libbpf` skeleton (`monitor.skel.h`), and all user-space executables.
+
+- `event.h`: Shared event structure and syscall constants.
+- `monitor.bpf.c`: Captures file-related system calls using eBPF.
+- `collector.c`: Collects, filters, and sends kernel events to the logger in batches.
+- `logger.c`: Handles event logging, hash chaining, checkpoints, WAL recovery, key rotation, Merkle proofs, witness communication, and tamper detection.
+- `witness.c`: Stores checkpoints and Merkle roots through mutual TLS and rejects conflicting records.
+- `stress_test.c`: Generates concurrent file operations to test logging performance.
+- `Makefile`: Builds the project and generates TLS certificates.
+- `.gitignore`: Excludes generated files, logs, checkpoints, and certificates.
 
 ## Prerequisites
-- **OS / Kernel:** Linux (Ubuntu 20.04 / 22.04 / 24.04) with kernel `>= 5.8` and BTF enabled (`/sys/kernel/btf/vmlinux`).
-- **Packages:** `clang`, `llvm`, `bpftool` (`linux-tools-$(uname -r)`), `libbpf` (`>= 1.0`), `gcc`, `make`, `libssl-dev`, `libelf-dev`, and `zlib1g-dev`.
 
-Install dependencies on Ubuntu:
+Linux with kernel `>= 5.8`, BTF enabled, and `libbpf >= 1.0`.
+
+Install the required dependencies on Ubuntu:
+
 ```bash
 sudo apt update
-sudo apt install -y git clang llvm linux-tools-common linux-tools-$(uname -r) gcc make libssl-dev pkg-config libelf-dev zlib1g-dev
+sudo apt install -y git clang llvm linux-tools-common linux-tools-$(uname -r) gcc make libssl-dev pkg-config libelf-dev zlib1g-dev openssl
 ```
 
 ## Build Instructions
-Compile the eBPF bytecode, skeleton header, and all user-space executables (`collector`, `logger`, and `stress_test`) from a clean state with:
+
+Build the project and generate TLS certificates:
+
 ```bash
 make clean && make
+make certs
+```
+
+To build only the logger and witness:
+
+```bash
+make logger witness
 ```
 
 ## How to Run
 
-### 1. Live Multi-Syscall Capture (`OPENAT`, `RENAMEAT2`, `UNLINKAT`) & Verification
-Open three terminals in the project directory (`~/cyse570-thread-safe-kernel-logger`):
+### 1. Live Multi-Syscall Capture
 
-- **Terminal 1 (Reset state and start the single-writer logging daemon):**
-  ```bash
-  rm -rf logs checkpoints /tmp/cyse570_demo
-  ./logger daemon
-  ```
-
-- **Terminal 2 (Start the eBPF collector connected to `logs/logger.sock`):**
-  ```bash
-  sudo ./collector --filter /tmp/cyse570_demo --socket logs/logger.sock --exclude-pid $(pgrep -x logger)
-  ```
-  *(Note: `--exclude-pid $(pgrep -x logger)` prevents the eBPF program from recursively logging the daemon's own file operations.)*
-
-- **Terminal 3 (Trigger real open, read, rename, and delete syscalls):**
-  ```bash
-  mkdir -p /tmp/cyse570_demo
-  touch /tmp/cyse570_demo/file1.txt
-  cat /tmp/cyse570_demo/file1.txt
-  mv /tmp/cyse570_demo/file1.txt /tmp/cyse570_demo/file2.txt
-  rm /tmp/cyse570_demo/file2.txt
-  ```
-
-- **Stop Collector & Daemon Before Verifying (Required):**
-  Running `./logger verify` while the daemon is active will print `Stop the daemon before verifying.` to prevent verifying unflushed batches.
-  1. Press `Ctrl+C` in **Terminal 2** (`collector`) to view kernel capture/drop telemetry.
-  2. Press `Ctrl+C` in **Terminal 1** (`logger daemon`) to flush remaining events and write the final HMAC checkpoint.
-
-- **Terminal 3 (Verify the 10-field hash chain and inspect `logs/events.log`):**
-  ```bash
-  ./logger verify
-  cat logs/events.log
-  ```
-  Expected verification output:
-  ```text
-  PASS: log hash chain and checkpoint verified
-  Verified entries: 4
-  ```
-
----
-
-### 2. Multi-Threaded Concurrency Stress Test (1,000 – 20,000 Ops)
-To evaluate high-concurrency capture and batched persistence with zero event loss across three terminals:
-
-- **Terminal 1 (Clean reset and start daemon):**
-  ```bash
-  rm -rf logs checkpoints /tmp/cyse570_stress
-  ./logger daemon
-  ```
-
-- **Terminal 2 (Start collector in quiet mode):**
-  ```bash
-  sudo ./collector --filter /tmp/cyse570_stress --socket logs/logger.sock --exclude-pid $(pgrep -x logger) --quiet
-  ```
-
-- **Terminal 3 (Run 10 concurrent threads × 1,000 operations = 10,000 events; use `2000` for 20,000 events):**
-  ```bash
-  ./stress_test /tmp/cyse570_stress 10 1000
-  ```
-
-- **Stop & Verify:**
-  Wait ~2–5 seconds for the final batch to finish, press `Ctrl+C` in **Terminal 2** (confirm `Kernel events dropped : 0` and `Daemon errors (FAIL) : 0`), press `Ctrl+C` in **Terminal 1**, then run:
-  ```bash
-  ./logger verify
-  ```
-  Expected verification output:
-  ```text
-  PASS: log hash chain and checkpoint verified
-  Verified entries: 10000
-  ```
-
----
-
-### 3. Tamper Detection, Localization & Read-Only Evidence Preservation Demo
-With a verified `logs/events.log` from either test above (and the daemon stopped), simulate an unauthorized edit to entry `1` (or any sequence number) and run verification:
+**Terminal 1 — Start the witness:**
 
 ```bash
-sed -i '1s|file1.txt|TAMPERED.txt|' logs/events.log
+./witness
+```
+
+**Terminal 2 — Start the logger:**
+
+```bash
+./logger daemon
+```
+
+**Terminal 3 — Start the collector:**
+
+```bash
+sudo ./collector --filter /tmp/cyse570_demo --socket logs/logger.sock --exclude-pid $(pgrep -x logger)
+```
+
+**Terminal 4 — Generate file activity:**
+
+```bash
+mkdir -p /tmp/cyse570_demo
+touch /tmp/cyse570_demo/file1.txt
+cat /tmp/cyse570_demo/file1.txt
+mv /tmp/cyse570_demo/file1.txt /tmp/cyse570_demo/file2.txt
+rm /tmp/cyse570_demo/file2.txt
+```
+
+Stop the collector first, followed by the logger using `Ctrl+C`. Keep the witness running.
+
+Verify and view the recorded events:
+
+```bash
+./logger verify
+cat logs/events.log
+```
+
+### 2. Multi-Threaded Stress Test
+
+Start the witness and logger, then start the collector in quiet mode:
+
+```bash
+sudo ./collector --filter /tmp/cyse570_stress --socket logs/logger.sock --exclude-pid $(pgrep -x logger) --quiet
+```
+
+Generate 10,000 operations using 10 threads:
+
+```bash
+./stress_test /tmp/cyse570_stress 10 1000
+```
+
+Stop the collector and logger, then verify the log:
+
+```bash
+./logger verify
+```
+
+Check the collector output for dropped events and daemon errors.
+
+### 3. WAL Crash Recovery
+
+The WAL stores pending events so they can be recovered if the logger crashes before a checkpoint is completed.
+
+With the witness and logger running:
+
+```bash
+./logger send 123 1000 /tmp/test1
+./logger send 124 1000 /tmp/test2
+kill -9 $(pgrep -x logger)
+```
+
+Recover the pending events and verify the log:
+
+```bash
+./logger recover
+./logger verify
+```
+
+The logger must be terminated before the next checkpoint to demonstrate recovery.
+
+### 4. Merkle Proof Verification
+
+A Merkle root is generated for each committed batch. This allows individual events to be verified without reading the entire log.
+
+With the logger stopped and witness running:
+
+```bash
+./logger prove 2 > /tmp/proof.txt
+./logger verify-proof /tmp/proof.txt
+```
+
+A valid proof should pass verification. A modified proof should fail.
+
+### 5. Key Rotation
+
+The authentication key changes every 1,000 events to reduce the risk of previous keys being compromised.
+
+After generating at least 1,000 events, stop the logger and run:
+
+```bash
+cat checkpoints/checkpoint.dat
+./logger verify
+```
+
+Checkpoint format:
+
+```text
+epoch|sequence|hash|HMAC
+```
+
+The epoch should increase every 1,000 events.
+
+### 6. Tamper Detection
+
+With the logger stopped, back up the original log and modify the first entry:
+
+```bash
+cp logs/events.log /tmp/events_original.log
+sed -i '1s|/tmp/|/bad/|' logs/events.log
 ./logger verify
 ls -la logs/evidence/
 ```
-Expected output pinpointing the compromised entry and preserving a read-only (`0400`) forensic copy:
-```text
-Evidence preserved: logs/evidence/tampered_XXXXXX
-FAIL: first inconsistent entry near sequence 1
-```
-*(You can also test entry deletion with `sed -i '2d' logs/events.log` or end deletion/truncation with `head -n 2 logs/events.log > logs/events.tmp && mv logs/events.tmp logs/events.log`, followed by `./logger verify`.)*
 
----
+Verification should fail, and a read-only copy of the tampered log should be saved in `logs/evidence/`.
 
-### 4. Cleanup Between Runs
-Stop both processes with `Ctrl+C` and remove temporary runtime and test folders:
+Restore the original log:
+
 ```bash
-rm -rf logs checkpoints /tmp/cyse570_demo /tmp/cyse570_stress
+cp /tmp/events_original.log logs/events.log
 ```
+
+The witness can also detect changes to previously witnessed history even if the local hash chain and checkpoint HMAC are recalculated.
+
+## Runtime Files
+
+| File | Purpose |
+|---|---|
+| `logs/events.log` | Recorded events and hash chain |
+| `logs/wal.log` | Pending events for crash recovery |
+| `logs/logger.sock` | Communication socket |
+| `logs/logger.lock` | Prevents conflicting logger operations |
+| `logs/evidence/` | Read-only tampered log backups |
+| `checkpoints/checkpoint.dat` | Authenticated checkpoint |
+| `checkpoints/secret.key` | Current epoch and key |
+| `checkpoints/merkle.dat` | Batch Merkle roots |
+| `witness_records.log` | Checkpoints stored by the witness |
+| `certs/` | TLS certificates and keys |
+
+## Testing Results
+
+During development, we ran 15 automated tests on the logger and witness to test:
+
+- Basic event logging and batched socket connections.
+- Hash-chain and checkpoint verification.
+- TLS witness communication.
+- WAL recovery after an unexpected crash.
+- Merkle proof generation and verification.
+- Key rotation at 1,000 events.
+- Tamper detection and evidence preservation.
+- Detection of rewritten log history.
+
+Results:
+
+```text
+Passed: 15
+Failed: 0
+ALL EXECUTED TESTS PASSED
+```
+
+These tests focus on the logger and witness components.
+
+## Cleanup Between Runs
+
+Stop all running processes before removing disposable test data:
+
+```bash
+rm -rf logs checkpoints witness_records.log
+rm -rf /tmp/cyse570_demo /tmp/cyse570_stress
+```
+
+The local and witness records should be reset together to prevent checkpoint conflicts. TLS certificates can be reused.
+
+## Security Limitations
+
+For testing, the logger and witness can run on the same machine. However, the witness should run on a separate trusted machine to protect witnessed records if the logger's machine is compromised.
