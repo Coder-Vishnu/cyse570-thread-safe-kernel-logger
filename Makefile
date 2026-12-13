@@ -28,7 +28,7 @@ monitor.skel.h: monitor.bpf.o
 collector: collector.c monitor.skel.h event.h
 	$(CC) $(USER_CFLAGS) collector.c -o collector $(USER_LDFLAGS)
 
-# Builds single writer cryptographic logging daemon
+# Builds single writer cryptographic loging daemon
 logger: logger.c
 	# PHASE 4 ADDITION: links TLS support for witness communication.
 	$(CC) -O2 -Wall logger.c -o logger -lssl -lcrypto
@@ -41,7 +41,7 @@ witness: witness.c
 stress_test: stress_test.c
 	$(CC) -O2 -Wall -pthread stress_test.c -o stress_test
 
-# PHASE 4: Generate self-signed CA, witness server, and client mTLS certificates
+# PHASE 4: Generate self-signed CA, witnes server, and client mTLS certificates
 certs:
 	@mkdir -p certs
 	openssl req -x509 -newkey rsa:2048 -nodes -days 30 \

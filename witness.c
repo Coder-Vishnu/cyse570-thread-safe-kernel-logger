@@ -63,7 +63,7 @@ static int read_message(SSL *ssl, char *buf, size_t size) {
     return 0;
 }
 
-// PHASE 4 ADDITION: checks for duplicate or conflicting checkpoints.
+// checks for duplicate or conflicting checkpoints.
 static int check_record(const char *msg) {
     unsigned long long epoch, old_epoch;
     long first, last, old_first, old_last;
@@ -99,7 +99,7 @@ static int check_record(const char *msg) {
             return -1;
         }
 
-        // allow logger to resend a checkpoint that was already saved.
+        // Allow logger to resend a checkpoint that was already saved.
         if (first == old_first && last == old_last) {
             int same = epoch == old_epoch &&
                        strcmp(hash, old_hash) == 0 &&
@@ -109,7 +109,7 @@ static int check_record(const char *msg) {
             return same ? 0 : -1;
         }
 
-        // reject checkpoints that overlap with saved history.
+        // reject checkpoints that overlap with saved history!!!!!
         if (first <= old_last && last >= old_first) {
             fclose(f);
             return -1;
@@ -126,7 +126,6 @@ static int check_record(const char *msg) {
 }
 
 // Handles checkpoint records and collector tamper alerts
-// Handles checkpoint records and collector tamper alerts
 static void handle_client(SSL *ssl) {
     char buf[2048];
 
@@ -142,7 +141,7 @@ static void handle_client(SSL *ssl) {
         }
     } else if (strncmp(buf, "CHECKPOINT ", 11) == 0) {
 
-        // PHASE 4 ADDITION: checks checkpoint history before saving.
+        // checks checkpoint history before saving.
         int result = check_record(buf);
 
         if (result < 0) {
@@ -157,7 +156,7 @@ static void handle_client(SSL *ssl) {
 
     } else if (strcmp(buf, "LIST") == 0) {
 
-        // PHASE 4 ADDITION: sends saved checkpoints back for verification.
+        //sends saved checkpoints back for verification.
         FILE *f = fopen(WITNESS_LOG, "r");
 
         if (!f && errno != ENOENT) {
@@ -207,7 +206,7 @@ int main(int argc, char **argv) {
     umask(077);
     signal(SIGPIPE, SIG_IGN);
 
-    //requires certificates from both the server and client
+    // Requires certificates from both server and client
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
 
     if (!ctx)

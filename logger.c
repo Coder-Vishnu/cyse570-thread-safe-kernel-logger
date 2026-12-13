@@ -1,3 +1,5 @@
+// main phase 4 changes: witness server, TLS, merkle tree, key rotation, crash recovery, and evidence preservation!!!!!!!
+
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +78,7 @@ struct keyfile {
     unsigned char k[32];
 };
 
-// PHASE 4 ADDITION: one checkpoint record saved by the witness
+// PHASE 4 ADDITION: one checkpoint record saved by witness
 struct record {
     long first;
     long last;
@@ -103,7 +105,7 @@ struct parsed {
 
 static SSL_CTX *witness_ctx = NULL;
 
-// Stop the daemon
+// Stop the daemon.
 static void stop(int s) {
     (void)s;
     running = 0;
@@ -237,7 +239,7 @@ static void hex(const unsigned char *in, size_t n, char *out) {
     out[2 * n] = '\0';
 }
 
-// create SHA-256 hash of event data
+// Create SHA-256 hash of event data
 static void sha(const char *s, char out[65]) {
     unsigned char h[32];
 
@@ -275,7 +277,7 @@ static int keyread(struct keyfile *key, int create) {
     if (fd < 0)
         return 0;
 
-    // check the key's size, owner, and permissions before authenticating checkpoints
+    // check the key's size, owner, and permissions before authenticating checkpoints.
     struct stat st;
 
     int ok = fstat(fd, &st) == 0 &&
@@ -290,7 +292,7 @@ static int keyread(struct keyfile *key, int create) {
     return ok;
 }
 
-// PHASE 4 ADDITION: replace key file w/ the new epoch key
+// PHASE 4 ADDITION: Replace key file w/ the new epoch key.
 // rename is atomic so we never end up with half a key
 static int keysave(const struct keyfile *key) {
     int fd = open(KEY_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
@@ -319,7 +321,7 @@ static int mac(const char *s, const unsigned char key[32], char out[65]) {
     return 1;
 }
 
-// PHASE 4 ADDITION: move key to next epoch, one way so old keys can't be rebuilt
+// PHASE 4 ADDITION: move key to next epoch, one way so old keys can't be rebuilt.
 static int rotate_key(struct keyfile *key) {
     unsigned char next[EVP_MAX_MD_SIZE];
     unsigned int n = 0;
@@ -371,7 +373,7 @@ static int checkpoint(long seq, const char hash[65]) {
 
     close(fd);
 
-    // PHASE 4 ADDITION: save new key after tmp checkpoint exists
+    // PHASE 4 ADDITION: save new key after tmp checpoint exists
     // if we crash here, recover can still use the tmp checkpoint
     if (ok && rotated) {
         ok = keysave(&key);
@@ -390,7 +392,7 @@ static int checkpoint(long seq, const char hash[65]) {
 }
 
 // checks checkpoint file for valid sequence and hash
-// PHASE 4 ADDITION: takes a path (for tmp checkpoint) and checks key epoch
+// PHASE 4 ADDITION: Takes a path (for tmp checkpoint) and checks key epoch
 static int readcp(const char *path, long *seq, char hash[65]) {
     FILE *f = fopen(path, "r");
 
@@ -463,7 +465,7 @@ static int merkle_level(char tree[][65], int n) {
     return next;
 }
 
-// PHASE 4 ADDITION: get root of one batch
+// PHASE 4 ADDITION: get root of one batch.
 static void merkle_root(char leaves[][65], int n, char out[65]) {
     char tree[BATCH_SIZE][65];
 
@@ -475,7 +477,7 @@ static void merkle_root(char leaves[][65], int n, char out[65]) {
     strcpy(out, tree[0]);
 }
 
-// PHASE 4 ADDITION: open mutual TLS connection to the witness
+// PHASE 4 ADDITION: open mutual TLS connection to witness
 static SSL *witness_open(void) {
     if (!witness_ctx) {
         witness_ctx = SSL_CTX_new(TLS_client_method());
@@ -498,7 +500,7 @@ static SSL *witness_open(void) {
         }
     }
 
-    // WITNESS_HOST can point to another machine (IP address)
+    // WITNESS_HOST can point to another machine (IP address)!
     const char *host = getenv("WITNESS_HOST");
 
     struct sockaddr_in addr = {0};
@@ -514,7 +516,7 @@ static SSL *witness_open(void) {
     if (fd < 0)
         return NULL;
 
-    // don't hang the daemon if witness is stuck
+    // don't hang daemon if witness is stuck
     struct timeval tv = {2, 0};
 
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -570,7 +572,7 @@ static int witness_line(SSL *ssl, char *buf, size_t size) {
     return 0;
 }
 
-// PHASE 4 ADDITION: send one checkpoint record
+// PHASE 4 ADDITION: Send one checkpoint record
 // returns 1 = saved, 0 = witness unreachable, -1 = witness rejected it
 static int witness_send(const char *msg) {
     SSL *ssl = witness_open();
@@ -598,7 +600,7 @@ static int witness_send(const char *msg) {
     return result;
 }
 
-// PHASE 4 ADDITION: resend saved batches the witness may have missed
+// PHASE 4 ADDITION: resend saved batches the witness may have missed.
 static int sync_witness(void) {
     long cpseq;
     char cphash[65], line[256], msg[300];
@@ -710,7 +712,7 @@ static int verify(struct log_state *state) {
         return 1;
     }
 
-    // PHASE 4 ADDITION: get witness records to compare against local log
+    // PHASE 4 ADDITION: get witness records to compare against local log.
     struct record *recs = NULL;
     size_t count = 0, r = 0;
     int online = load_witness(&recs, &count);
@@ -765,7 +767,7 @@ static int verify(struct log_state *state) {
         if (seq == cpseq)
             strcpy(seen, stored);
 
-        // PHASE 4 ADDITION: rebuild merkle root and compare with witness copy
+        // PHASE 4 ADDITION: rebuild Merkle root and compare w/ witness copy
         if (!witness_bad && r < count && seq >= recs[r].first && seq <= recs[r].last) {
             leaf_hash(stored, leaves[seq - recs[r].first]);
 
@@ -825,7 +827,7 @@ static int verify(struct log_state *state) {
     printf("PASS: log hash chain and checkpoint verified\n");
     printf("Verified entries: %ld\n", seq);
 
-    // PHASE 4 ADDITION: show how much the witness was able to confirm
+    // PHASE 4 ADDITION: Show how much the witness was able to confirm.
     if (online)
         printf("Witness confirmed through sequence %ld\n", witnessed);
     else
@@ -882,7 +884,7 @@ static int flush_batch(struct log_state *state) {
         return 0;
     }
 
-    // PHASE 4 ADDITION: clears the wal after the checkpoint is saved.
+    // PHASE 4 ADDITION: clears the wal after checkpoint is saved.
     if (ftruncate(state->walfd, 0) != 0 ||
         fsync(state->walfd) != 0)
         return 0;
@@ -951,7 +953,7 @@ static int append_event(struct log_state *state,
     // include the new event in the hash chain
     sha(body, hash);
 
-    // PHASE 4 ADDITION: write to wal first w/ a mac so it can't be faked
+    // PHASE 4 ADDITION: write to wal first w/ a mac --> it can't be faked
     // this is what survives a kill -9 before the batch is flushed
     char record[2200], sig[65], wal[2300];
     struct keyfile key;
@@ -965,7 +967,7 @@ static int append_event(struct log_state *state,
 
     int w = snprintf(wal, sizeof(wal), "%s|%s\n", record, sig);
 
-    // PHASE 4 ADDITION: saves the wal to disk before writing to the main log.
+    // PHASE 4 ADDITION: saves the wal to disk before writing to main log.
     if (!write_all(state->walfd, wal, (size_t)w) ||
         fdatasync(state->walfd) != 0)
         return 0;
@@ -1007,7 +1009,7 @@ static int parse_event(char *buf,
 
     char extra;
 
-    // receive PID, UID, timestamp, operation, and paths
+    // Receive PID, UID, timestamp, operation, and paths
     if (sscanf(buf, "%d %d %31s %15s %700s %700s %c",
                pid, uid, timestamp, operation,
                path, destination, &extra) == 6) {
@@ -1105,7 +1107,7 @@ static int read_line(struct client *c, char *line, size_t size, long long deadli
     return 0;
 }
 
-// PHASE 4 ADDITION: handle one batch (or one single event) from a client
+// PHASE 4 ADDITION: handle one batch (or 1 single event) from a client
 // returns 1 to keep the connection open, 0 to close it
 static int handle_client(struct log_state *state, struct client *c, int *status) {
     static struct parsed events[MAX_IPC];
@@ -1149,7 +1151,7 @@ static int handle_client(struct log_state *state, struct client *c, int *status)
         if (ok && fdatasync(state->walfd) != 0)
             ok = 0;
 
-        // stop logging if writing fails
+        // stop logging if writing fails!!!
         if (!ok)
             *status = 1;
     }
@@ -1199,7 +1201,7 @@ static int serve(void) {
         .walfd = -1
     };
 
-    // PHASE 4 ADDITION: connected clients, -1 means free slot
+    // PHASE 4 ADDITION: connected clients, -1 = free slot.
     struct client clients[MAX_CLIENTS];
 
     for (int i = 0; i < MAX_CLIENTS; i++)
@@ -1317,7 +1319,7 @@ static int serve(void) {
         if (timeout < 0)
             timeout = 0;
 
-        // PHASE 4 ADDITION: watch the listening socket and open clients together
+        // PHASE 4 ADDITION: watch the listening socket and open clients tg
         struct pollfd p[MAX_CLIENTS + 1];
 
         p[0] = (struct pollfd){fd, POLLIN, 0};
@@ -1479,7 +1481,7 @@ static int trim_merkle(long cpseq) {
     return ok && rename(MERKLE ".tmp", MERKLE) == 0;
 }
 
-// PHASE 4 ADDITION: rebuild the log from the wal after a crash
+// PHASE 4 ADDITION: rebuild the log from wal after a crash
 static int recover(void) {
     long cpseq;
     char cphash[65];
@@ -1495,14 +1497,14 @@ static int recover(void) {
     off_t end;
     struct stat st;
 
-    // damage before the checkpoint is tampering, not a crash
+    // damage before the checkpoint is tampering, NOT a crash!!!!!!!!!
     if (!find_checkpoint_end(cpseq, cphash, &end) || stat(LOG, &st) != 0) {
         preserve_log(LOG);
         puts("FAIL: log does not match checkpoint, not recovering");
         return 1;
     }
 
-    // keep a copy of anything we cut off
+    // keep a copy of anything we cut off.
     if (st.st_size > end) {
         preserve_log(LOG);
 
@@ -1619,7 +1621,7 @@ static int recover(void) {
         return 1;
     }
 
-    // PHASE 4 ADDITION: checks recovered history against the witness.
+    // PHASE 4 ADDITION: checks recovered history against the witness
     if (sync_witness() < 0) {
         preserve_log(LOG);
         return 1;
@@ -1630,7 +1632,7 @@ static int recover(void) {
     return verify(NULL);
 }
 
-// PHASE 4 ADDITION: print a merkle proof for one entry
+// PHASE 4 ADDITION: print a Merkle proof for one entry
 static int prove(long target) {
     FILE *f = fopen(MERKLE, "r");
 
@@ -1902,7 +1904,7 @@ int main(int argc, char **argv) {
         return result;
     }
 
-    // PHASE 4 ADDITION: merkle proof commands
+    // PHASE 4 ADDITION: Merkle proof commands.
     if (argc == 3 && !strcmp(argv[1], "prove"))
         return prove(atol(argv[2]));
 
@@ -1916,7 +1918,7 @@ int main(int argc, char **argv) {
     puts("Usage:");
     puts("./logger daemon");
     puts("./logger verify");
-    // PHASE 4 ADDITION: new commands
+    // PHASE 4 ADDITION: new commands!
     puts("./logger recover");
     puts("./logger prove SEQ");
     puts("./logger verify-proof FILE");
