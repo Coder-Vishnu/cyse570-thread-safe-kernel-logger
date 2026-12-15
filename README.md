@@ -7,7 +7,7 @@
 
 Our project implements a thread-safe and tamper-evident logging system that monitors file activity on Linux using eBPF. The system captures process IDs, user IDs, kernel timestamps, syscall types, and file paths for `openat`, `unlinkat`, and `renameat2` operations.
 
-Events are transferred through a 16 MB BPF ring buffer and a Unix domain socket to the logging daemon. The daemon uses a SHA-256 hash chain and generates HMAC-SHA-256 checkpoints every 100 events, every second, or when the daemon shuts down normally.
+Events are transferred through a 32 MB BPF ring buffer and a Unix domain socket to the logging daemon. The daemon uses a SHA-256 hash chain and generates HMAC-SHA-256 checkpoints every 100 events, every second, or when the daemon shuts down normally.
 
 For the final phase, we added persistent batched socket connections, write-ahead logging (WAL), crash recovery, key rotation every 1,000 events, Merkle proofs, and a TLS witness server. These additions improve logging efficiency, allow recovery after a crash, and help detect changes to previously recorded events.
 
@@ -185,6 +185,32 @@ cp /tmp/events_original.log logs/events.log
 
 The witness can also detect changes to previously witnessed history even if the local hash chain and checkpoint HMAC are recalculated.
 
+### 7. Relative & `dirfd` Path Handling Test
+
+With the witness, logger, and collector (`--filter /tmp/cyse570_evasion`) running, test `AT_FDCWD`, `..` traversal, and explicit `dirfd` handling:
+
+```bash
+./stress_test /tmp/cyse570_evasion --evasion
+cat logs/events.log
+```
+
+To benchmark `dirfd`-relative `openat()` concurrency across 10 threads (20,000 operations):
+
+```bash
+./stress_test /tmp/cyse570_stress 10 2000 --relative
+```
+
+### 8. Active eBPF Inode Tamper Tripwire
+
+Start the collector with `--protect-dir` and `--witness` enabled so kernel kprobes monitor `events.log`, `checkpoint.dat`, `secret.key`, and `wal.log` by `(dev, ino)`:
+
+```bash
+LOGGER_PID=$(pgrep -x logger)
+sudo ./collector --filter /tmp/cyse570_demo --socket logs/logger.sock --protect-dir . --witness 127.0.0.1:9443 --exclude-pid "$LOGGER_PID" --logger-pid "$LOGGER_PID"
+```
+
+Attempting a hardlink write (`ln logs/events.log /tmp/evil_link.log && echo test >> /tmp/evil_link.log`) or unauthorized key read (`cat checkpoints/secret.key > /dev/null`) triggers an immediate `[TAMPER ALERT]` in the collector and forwards an `ALERT` record to `witness_records.log`.
+
 ## Runtime Files
 
 | File | Purpose |
@@ -207,7 +233,7 @@ Stop all running processes before removing disposable test data:
 
 ```bash
 rm -rf logs checkpoints witness_records.log
-rm -rf /tmp/cyse570_demo /tmp/cyse570_stress
+rm -rf /tmp/cyse570_demo /tmp/cyse570_stress /tmp/cyse570_evasion /tmp/evil_link.log
 ```
 
 The local and witness records should be reset together to prevent checkpoint conflicts. TLS certificates can be reused.
